@@ -33,7 +33,7 @@ void Get(const json& j, const char* k, float& v) { if (j.contains(k) && j[k].is_
 
 template <class S, class F> void EachField(S& s, F&& f) {
     f("showHighlight", s.showHighlight); f("showReasons", s.showReasons); f("showScores", s.showScores);
-    f("showRunWindow", s.showRunWindow); f("trackPicks", s.trackPicks); f("resetInTown", s.resetInTown);
+    f("showRunWindow", s.showRunWindow); f("trackPicks", s.trackPicks);
     f("toggleVk", s.toggleVk); f("thickness", s.thickness);
     f("lootWeight", s.lootWeight);
     f("colorR", s.bestColor[0]); f("colorG", s.bestColor[1]); f("colorB", s.bestColor[2]); f("colorA", s.bestColor[3]);
@@ -75,7 +75,7 @@ void SaveRun(const std::filesystem::path& dir, const RunState& run) {
     for (int i = 0; i < kModCount; ++i)
         if (run.view.held[i] > 0) held[kMods[i].key] = run.view.held[i];
     WriteFile(dir / "config" / "run.json", {{"held", held}, {"picksMade", run.view.picksMade},
-                                           {"length", run.view.length}, {"futureWager", run.view.futureWager}});
+                                           {"length", run.view.length}, {"futureWager", run.view.futureWager}, {"instance", run.instance}});
 }
 
 RunState LoadRun(const std::filesystem::path& dir) {
@@ -84,6 +84,7 @@ RunState LoadRun(const std::filesystem::path& dir) {
     Get(j, "picksMade", r.view.picksMade);
     Get(j, "length", r.view.length);
     Get(j, "futureWager", r.view.futureWager);
+    if (j.contains("instance") && j["instance"].is_string()) r.instance = j["instance"].get<std::string>();
     if (j.contains("held") && j["held"].is_object())
         for (int i = 0; i < kModCount; ++i) {
             Get(j["held"], kMods[i].key, r.view.held[i]);

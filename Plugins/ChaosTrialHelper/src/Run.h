@@ -7,7 +7,10 @@ namespace chaos {
 struct RunState {
     RunView view;
     std::vector<Choice> lastOffer;   // the offer the last pick came from
+    int lastPick = -1;               // which card of it; -1: a pick was made, but not seen which
+    std::string instance;            // the trial instance this run belongs to
 
+    bool Unknown() const { return !lastOffer.empty() && lastPick < 0; }
     bool Empty() const { return view.picksMade == 0 && view.held == Ranks{}; }
 };
 
@@ -29,7 +32,9 @@ public:
     bool CanUndo() const { return !m_undo.empty(); }
     bool Undo() {
         if (m_undo.empty()) return false;
+        const std::string here = state.instance;
         state = m_undo.back();
+        state.instance = here;
         m_undo.pop_back();
         m_hasBeforePick = false;
         return true;
@@ -39,9 +44,23 @@ public:
         if (state.Empty()) return;
         Remember();
         m_hasBeforePick = false;
-        const int length = state.view.length;
+        const std::string here = state.instance;
         state = {};
-        state.view.length = length;
+        state.instance = here;
+    }
+
+    // Walked into a trial from outside: another instance is a new run, the same one goes on.
+    bool Enter(const std::string& instance) {
+        if (!instance.empty() && instance == state.instance) return false;
+        Reset();
+        state.instance = instance;
+        return true;
+    }
+
+    // `offerOpen`: a further round is on offer, so the run goes on past the rounds so far.
+    void SetRounds(int areaLevel, bool offerOpen) {
+        const int total = TotalRounds(BaseRounds(areaLevel), state.view.picksMade + (offerOpen ? 1 : 0));
+        state.view.length = state.Empty() ? total : (std::max)(total, state.view.length);
     }
 
     void SetRank(int mod, int rank) {
@@ -50,10 +69,14 @@ public:
     }
 
     void Pick(const std::vector<Choice>& offer, int index) {
-        if (index < 0 || index >= static_cast<int>(offer.size()) || offer[index].mod < 0) return;
+        if (index >= static_cast<int>(offer.size()) || offer.empty() || (index >= 0 && offer[index].mod < 0)) return;
         Remember();
         m_beforePick = state;
         m_hasBeforePick = true;
+        ++state.view.picksMade;
+        state.lastOffer = offer;
+        state.lastPick = index;
+        if (index < 0) return;               // counted; which one it was is still open
         const Choice& c = offer[index];
         Ranks& held = state.view.held;
         const Wager w = kMods[c.mod].wager;
@@ -67,8 +90,32 @@ public:
                 for (int i = 0; i < kModCount; ++i)
                     if (held[i] > 0 && kMods[i].wager == Wager::None) held[i] = (std::min)(held[i] + 1, kMods[i].ranks);
         }
-        ++state.view.picksMade;
-        state.lastOffer = offer;
+    }
+
+    // Says (or corrects) which card of the last offer was taken.
+    bool Repick(int index) {
+        if (!m_hasBeforePick || state.lastOffer.empty() || index == state.lastPick) return false;
+        const std::vector<Choice> offer = state.lastOffer;
+        const int length = state.view.length;
+        state = m_beforePick;
+        if (!m_undo.empty()) m_undo.pop_back();
+        Pick(offer, index);
+        state.view.length = (std::max)(length, state.view.length);
+        return true;
+    }
+    bool CanRepick() const { return m_hasBeforePick && !state.lastOffer.empty(); }
+
+    // The game names exactly one card of the last offer after the panel closed: that was it.
+    bool Seen(const std::vector<Choice>& names) {
+        if (!state.Unknown()) return false;
+        int found = -1;
+        for (const Choice& n : names)
+            for (int i = 0; i < static_cast<int>(state.lastOffer.size()); ++i)
+                if (n.mod == state.lastOffer[i].mod && n.mod >= 0 && state.view.held[n.mod] < n.rank) {
+                    if (found >= 0 && found != i) return false;
+                    found = i;
+                }
+        return found >= 0 && Repick(found);
     }
 
     // Call when an offer comes on screen. True when the run was corrected.
@@ -78,12 +125,19 @@ public:
         if (m_hasBeforePick && SameOffer(offer, state.lastOffer)) {
             state = m_beforePick;
             state.lastOffer.clear();
+            state.lastPick = -1;
             m_hasBeforePick = false;
             return true;
         }
         // A card at rank R for something you hold means you hold R-1 (a random upgrade or a
         // missed pick). Not under Wager of the Future, which raises the cards themselves.
         bool changed = false;
+        // Offered one rank above a card of the last offer: that card was the one taken.
+        if (state.Unknown() && !state.view.futureWager)
+            for (const Choice& c : offer)
+                for (int i = 0; !changed && i < static_cast<int>(state.lastOffer.size()); ++i)
+                    if (c.mod >= 0 && c.mod == state.lastOffer[i].mod && kMods[c.mod].wager == Wager::None &&
+                        c.rank == state.lastOffer[i].rank + 1 && state.view.held[c.mod] < c.rank - 1) changed = Repick(i);
         if (!state.view.futureWager)
             for (const Choice& c : offer) {
                 if (c.mod < 0 || kMods[c.mod].wager != Wager::None) continue;

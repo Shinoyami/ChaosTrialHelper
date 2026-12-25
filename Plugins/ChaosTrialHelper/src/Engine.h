@@ -54,6 +54,13 @@ inline Weights DefaultWeights() {
     return w;
 }
 
+// 4, 7 or 10 rounds by area level. Continuing adds 10 more, up to 30.
+inline int BaseRounds(int areaLevel) { return areaLevel < 60 ? 4 : areaLevel < 75 ? 7 : 10; }
+inline int TotalRounds(int base, int reached) {
+    while (reached > base && base < 30) base = (std::min)(30, base + 10);
+    return base;
+}
+
 struct RunView {
     Ranks held{};
     int picksMade = 0;
@@ -160,8 +167,9 @@ inline Verdict ScoreWager(const Choice& c, const RunView& run, const Build& b, c
     case Wager::Upgrades:
         v.cost = mean * left; v.reasons.push_back("every later pick also upgrades an older modifier"); break;
     case Wager::Danger: {
-        const int done = run.picksMade;       // bosses at rounds 4, 7 and 10
-        const int bosses = (done < 3 ? 1 : 0) + (done < 6 && run.length >= 7 ? 1 : 0) + (done < 9 && run.length >= 10 ? 1 : 0);
+        int bosses = 0;                       // at rounds 4, 7 and 10, then again in every further ten
+        for (int round = run.picksMade + 2; round <= run.length; ++round)
+            if (const int r = round % 10; r == 4 || r == 7 || r == 0) ++bosses;
         v.cost = 35.0f * bosses; v.reasons.push_back("boss rooms offer modifiers at their highest rank"); break;
     }
     case Wager::Future:

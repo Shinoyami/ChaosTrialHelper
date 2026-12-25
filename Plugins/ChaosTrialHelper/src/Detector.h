@@ -30,6 +30,8 @@ struct UiNode {
     float w = 0, h = 0;              // unscaled size
     bool visible = false;
     bool valid = false;
+    uint32_t flags = 0;
+    float scale = 1;
 };
 
 struct UiPort {
@@ -60,6 +62,79 @@ struct Offer {
         return v;
     }
 };
+
+// Which card the game highlights (hovered, focused with a controller, selected), without knowing
+// how: the one that looks different from the others and did not look that way all along.
+class FocusFinder {
+public:
+    using Look = std::array<uint64_t, 2>;    // visible parts; flags and sizes
+
+    static Look LookOf(UiPort& ui, uintptr_t card) {
+        Look h{1469598103934665603ull, 1469598103934665603ull};
+        auto mix = [&](int c, uint64_t v) { h[c] = (h[c] ^ v) * 1099511628211ull; };
+        std::vector<std::pair<uintptr_t, int>> stack{{card, 0}};
+        for (int n = 0; !stack.empty() && n < 40; ++n) {
+            const auto [el, depth] = stack.back();
+            stack.pop_back();
+            const UiNode node = ui.Read(el);
+            mix(0, static_cast<uint64_t>(depth) * 2 + (node.valid && node.visible));
+            mix(1, node.flags);
+            mix(1, static_cast<uint64_t>(node.scale * 100.0f));
+            if (depth == 0) mix(1, static_cast<uint64_t>(node.w) << 20 | static_cast<uint64_t>(node.h));
+            if (!node.valid || !node.visible || depth >= 5) continue;
+            for (uintptr_t kid : ui.Children(el)) if (kid) stack.push_back({kid, depth + 1});
+        }
+        return h;
+    }
+
+    void Reset() { m_first.clear(); m_last.clear(); m_changed.clear(); m_found = -1; }
+
+    // One look per card, read repeatedly while the offer is open. -1: not known.
+    int Update(const std::vector<Look>& now) {
+        if (now.size() != m_first.size()) { Reset(); m_first = m_last = now; m_changed.assign(now.size(), {}); return -1; }
+        const bool stable = now == m_last;   // half-way through a change says nothing
+        m_last = now;
+        if (!stable) return m_found;
+        for (size_t i = 0; i < now.size(); ++i)
+            for (int c = 0; c < 2; ++c) if (now[i][c] != m_first[i][c]) m_changed[i][c] = true;
+        for (int c = 0; c < 2; ++c) {
+            int odd = -1, moved = -1, movedCount = 0;
+            for (int i = 0; i < static_cast<int>(now.size()); ++i) {
+                if (now[i][c] != m_first[i][c]) { moved = i; ++movedCount; }
+                bool othersEqual = now.size() >= 3, differs = true;
+                uint64_t other = 0;
+                bool have = false;
+                for (size_t k = 0; k < now.size(); ++k) {
+                    if (static_cast<int>(k) == i) continue;
+                    if (now[k][c] == now[i][c]) differs = false;
+                    if (have && now[k][c] != other) othersEqual = false;
+                    other = now[k][c];
+                    have = true;
+                }
+                if (differs && othersEqual && m_changed[i][c]) odd = i;
+            }
+            if (odd >= 0) return m_found = odd;
+            if (movedCount == 1) return m_found = moved;
+        }
+        return m_found;
+    }
+
+private:
+    std::vector<Look> m_first, m_last;
+    std::vector<std::array<bool, 2>> m_changed;
+    int m_found = -1;
+};
+
+// The trial itself, not the temple in front of it (G3_10_Airlock).
+inline bool IsTrialArea(std::string id) {
+    for (char& c : id) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    auto has = [&](const char* s) { return id.find(s) != std::string::npos; };
+    return !has("airlock") && !has("lobby") && !has("entrance") && (has("g3_10") || has("ultimatum") || has("chaos"));
+}
+inline bool IsTrialEntrance(std::string id) {
+    for (char& c : id) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    return id.find("airlock") != std::string::npos;
+}
 
 class Detector {
 public:
@@ -92,6 +167,11 @@ public:
     void Forget() { m_learned.clear(); m_rows.clear(); }
     size_t NodeCount() const { return m_nodes.size(); }
     size_t HitCount() const { return m_hits.size(); }
+    std::vector<Choice> Names() const {        // every modifier the last scan saw named
+        std::vector<Choice> v;
+        for (const Hit& h : m_hits) v.push_back({h.match.mod, h.match.rank});
+        return v;
+    }
 
 private:
     struct Node { uintptr_t el; int parent; int depth; float w, h; std::vector<int> kids; };

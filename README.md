@@ -6,7 +6,8 @@ never clicks or presses anything.
 
 ## Install
 
-Download the zip from the repository's Releases page, extract it into the `Plugins` folder next to the POE2Fixer executable and
+Download `ChaosTrialHelper.zip` from the repository's Releases page, extract it into the POE2Fixer folder (it creates
+`Plugins/ChaosTrialHelper`) and
 enable it in the Plugins tab. Set **Your build** in its settings.
 
 ## How a card is scored (lower is safer)
@@ -32,8 +33,14 @@ Preset: Sportskeeda's tier list; modifiers it leaves out are placed from Maxroll
 
 ## Your run
 
-The card you clicked last is recorded when the panel closes. If the same offer comes back, the pick
-is taken back. In the run window you can correct ranks, undo, or start a new run.
+The run window shows only inside the trial, not at the temple entrance. A pick counts when the offer
+closes. Which card it was comes from your click, from the card the game highlights (controller), or
+from the next offer; if none of them tells, the window asks. *Last pick* corrects a wrong guess. A
+repeated modifier raises its rank in the list. The total starts at 4, 7 or 10 rounds by area level and
+grows to 20 and 30 when you continue.
+
+Leaving and coming back to the same trial keeps the run; a new trial starts a new one.
+`config/run_log.txt` records offers and picks, to find out why one was missed.
 
 ## If the offer is not marked
 

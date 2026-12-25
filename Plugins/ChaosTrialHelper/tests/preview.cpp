@@ -1,12 +1,13 @@
 // Runs the built DLL against a made-up host and game UI and renders frames to .ppm (no game needed).
 #include "../../../POEFixer/plugin_sdk/PluginSDK.h"
 #include "../../../POEFixer/imgui/imgui.h"
+#include "../../../POEFixer/imgui/imgui_internal.h"
 #include <cstdio>
 #include <cstring>
 struct El { uintptr_t parent; float x, y, w, h; std::string text; bool vis = true; };
 static std::map<uintptr_t, El> E;
 static uintptr_t A(uintptr_t p, float x, float y, float w, float h, const char* t = "") { uintptr_t a = 0x20000000000ull + (E.size() + 1) * 0x1000; E[a] = {p, x, y, w, h, t}; return a; }
-static uintptr_t g_root; static int g_life = 2400; static uint64_t g_area = 1; static bool g_town = false;
+static uintptr_t g_root; static int g_life = 2400; static uint64_t g_area = 1; static bool g_town = false; static const char* g_id = "G3_10_Airlock"; static char g_hashA[16] = "hashA";
 static size_t Copy(const std::string& s, char* b, size_t n) { if (b && n) { strncpy_s(b, n, s.c_str(), _TRUNCATE); } return s.size() + 1; }
 static const int W = 1600, H = 900;
 static std::vector<unsigned char> px(W* H * 3);
@@ -32,11 +33,12 @@ static void Render(ImDrawData* dd, const unsigned char* atlas, int aw, int ah, c
 int main(int argc, char** argv) {
     HMODULE dll = LoadLibraryA(argv[1]); if (!dll) { printf("load failed %lu\n", GetLastError()); return 1; }
     HostAbi h{}; h.version = PLUGIN_SDK_VERSION; h.size_bytes = sizeof(h);
+    h.memory.read_string = [](uintptr_t a, char* o, size_t n) { return Copy((const char*)a, o, n); };
     h.game.is_attached = h.game.is_in_game = [] { return 1; }; h.game.is_foreground = [] { return 0; };
-    h.game.get_snapshot = [](SnapshotAbi* s) { *s = {}; s->current_area_level = 78; s->area_change_counter = g_area; s->is_town = g_town; s->vitals.max_hp = g_life; s->vitals.max_es = 100; s->vitals.is_valid = 1; };
+    h.game.get_snapshot = [](SnapshotAbi* s) { *s = {}; s->current_area_level = !strcmp(g_id, "G3_10") ? 78 : 45; s->area_change_counter = g_area; s->is_town = g_town; s->area_hash_addr = (uintptr_t)g_hashA; s->vitals.max_hp = g_life; s->vitals.max_es = 100; s->vitals.is_valid = 1; };
     h.entities.get_player = [](EntityInfoAbi* e, ComponentAddressesAbi* c) { *e = {}; *c = {}; c->stats = 1; };
     h.components.enumerate_stats = [](uintptr_t, PsdkStatVisitorFn cb, void* ud) { cb(236, 1200, {}, ud); cb(277, 14800, {}, ud); };
-    h.get_area_id = [](char* o, int32_t n) { return (int32_t)Copy(g_town ? "G_town" : "G3_10", o, n) - 1; };
+    h.get_area_id = [](char* o, int32_t n) { return (int32_t)Copy(g_town ? "G_town" : g_id, o, n) - 1; };
     h.ui.get_game_ui_root = [] { return g_root; };
     h.ui.read = [](uintptr_t a, UiElementAbi* o) -> int32_t { auto i = E.find(a); if (i == E.end()) return 0; *o = {}; o->parent_addr = i->second.parent; o->unscaled_width = i->second.w; o->unscaled_height = i->second.h; o->is_visible = i->second.vis; o->valid = 1; return 1; };
     h.ui.enumerate_children = [](uintptr_t a, PsdkUiChildVisitorFn cb, void* ud) { int n = 0; for (auto& [k, e] : E) if (e.parent == a) cb(k, n++, ud); };
@@ -45,14 +47,25 @@ int main(int argc, char** argv) {
     ImGuiContext* c = ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO(); io.DisplaySize = {(float)W, (float)H}; io.IniFilename = nullptr;
     unsigned char* atlas; int aw, ah; io.Fonts->GetTexDataAsRGBA32(&atlas, &aw, &ah); h.imgui_context = c;
     g_root = A(0, 0, 0, W, H); auto panel = A(g_root, 480, 180, 760, 520); auto row = A(panel, 520, 330, 680, 180);
-    uintptr_t label[3]; for (int i = 0; i < 3; ++i) { auto card = A(row, 540.f + i * 230, 330, 170, 170); label[i] = A(card, 545.f + i * 230, 505, 160, 18, i == 0 ? "Stalking Shade II" : i == 1 ? "Resistant Monsters III" : "Blood Globules"); }
+    uintptr_t label[3], glow[3]; for (int i = 0; i < 3; ++i) { auto card = A(row, 540.f + i * 230, 330, 170, 170); label[i] = A(card, 545.f + i * 230, 505, 160, 18, i == 0 ? "Stalking Shade II" : i == 1 ? "Resistant Monsters III" : "Blood Globules"); glow[i] = A(card, 545.f + i * 230, 335, 20, 20); E[glow[i]].vis = false; }
     using P = PluginSDK::Plugin; auto create = (P * (*)())GetProcAddress(dll, "CreatePlugin"); auto attach = (void (*)(P*, const HostAbi*, const char*))GetProcAddress(dll, "PluginSDK_AttachHost"); auto destroy = (void (*)(P*))GetProcAddress(dll, "DestroyPlugin");
     P* p = create(); attach(p, &h, argv[2]); p->OnEnable(true);
     float scroll = 0;
     auto frames = [&](int n, bool settings, const char* file) { for (int i = 0; i < n; ++i) { io.DeltaTime = 0.03f; ImGui::NewFrame(); p->DrawUI(); if (settings) { ImGui::SetNextWindowPos({500, 0}); ImGui::SetNextWindowSize({800, 900}); ImGui::Begin("Settings"); ImGui::SetScrollY(scroll); p->DrawSettings(); ImGui::End(); } ImGui::Render(); Sleep(30); } if (file) Render(ImGui::GetDrawData(), atlas, aw, ah, file); };
-    frames(30, false, "offer.ppm");
-    E[label[0]].text = "Chaotic Monsters IV"; E[label[1]].text = "Impending Doom"; E[label[2]].text = "Petrification Statues II"; frames(35, false, "risky.ppm");
-    E[panel].vis = false; frames(15, true, "settings.ppm"); scroll = 440; frames(5, true, "weights.ppm");
-    g_town = true; ++g_area; frames(20, false, "town.ppm");
-    p->OnDisable(); destroy(p); printf("ran clean\n");
+    auto shown = [] { bool on = false; for (ImGuiWindow* x : ImGui::GetCurrentContext()->Windows) if (strstr(x->Name, "Trial of Chaos")) on |= x->Active; return on; };
+    int bad = 0; auto expect = [&](bool ok, const char* what) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); bad += !ok; };
+    auto offer = [&](const char* x, const char* y, const char* z) { E[label[0]].text = x; E[label[1]].text = y; E[label[2]].text = z; E[panel].vis = true; };
+    E[panel].vis = false;
+    frames(25, false, "entrance.ppm"); expect(!shown(), "no window at the entrance");
+    g_id = "G3_10"; ++g_area; frames(20, false, nullptr); expect(shown(), "window inside the trial");
+    offer("Resistant Monsters", "Impending Doom", "Blood Globules"); frames(35, false, "offer.ppm");
+    E[panel].vis = false; frames(45, false, "asks.ppm");                                       // no click seen
+    offer("Resistant Monsters II", "Stalking Shade", "Prismatic Monsters"); frames(35, false, "resolved.ppm");   // tells which it was
+    E[glow[1]].vis = true; frames(10, false, nullptr); E[panel].vis = false; E[glow[1]].vis = false; frames(45, false, "highlight.ppm");   // controller-like choice
+    g_id = "G3_10_Airlock"; ++g_area; frames(20, false, nullptr); expect(!shown(), "no window after leaving");
+    g_id = "G3_10"; ++g_area; frames(20, false, "back.ppm"); expect(shown(), "window after coming back");
+    strcpy_s(g_hashA, "hashB"); g_id = "G3_10_Airlock"; ++g_area; frames(15, false, nullptr); g_id = "G3_10"; ++g_area; frames(20, false, "newrun.ppm");
+    frames(5, true, "settings.ppm");
+    g_town = true; ++g_area; frames(20, false, nullptr); expect(!shown(), "no window in town");
+    p->OnDisable(); destroy(p); printf("ran clean\n"); return bad;
 }

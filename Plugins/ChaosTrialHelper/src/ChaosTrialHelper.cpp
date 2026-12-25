@@ -30,7 +30,7 @@ public:
     uintptr_t Root() override { return m_ctx->Ui.GetGameUiRoot(); }
     UiNode Read(uintptr_t el) override {
         const PluginSDK::UiElement e = m_ctx->Ui.Read(el);
-        return {e.ParentAddress, e.UnscaledWidth, e.UnscaledHeight, e.IsVisible, e.Valid};
+        return {e.ParentAddress, e.UnscaledWidth, e.UnscaledHeight, e.IsVisible, e.Valid, e.Flags, e.LocalScaleMultiplier};
     }
     std::vector<uintptr_t> Children(uintptr_t el) override { return m_ctx->Ui.GetChildren(el); }
     std::string Text(uintptr_t el) override {
@@ -104,7 +104,7 @@ public:
         Advice advice;
         const bool known = view.offer.Known();
         if (known) advice = Advise(view.offer.Choices(), m_run.state.view, EffectiveBuild(view), m_settings.weights, m_settings.lootWeight);
-        if (view.inGame && m_settings.showHighlight) DrawOffer(view.offer, advice, known);
+        if (view.inGame && view.inTrial && m_settings.showHighlight) DrawOffer(view.offer, advice, known);
         DrawRunWindow(view, advice, known, cursor, cx, cy);
     }
 
@@ -118,7 +118,7 @@ public:
         changed |= Check("Mark the offered modifiers", "hl", &m_settings.showHighlight, "Frames the safest card and labels the others.");
         changed |= Check("Show why", "why", &m_settings.showReasons, "The reasons under the safest card.");
         changed |= Check("Show danger numbers", "num", &m_settings.showScores, "What each card adds to the run. Lower is safer.");
-        changed |= Check("Show the run window", "win", &m_settings.showRunWindow, "Your active modifiers and ranks. Shown in the trial, or while a run is recorded.");
+        changed |= Check("Show the run window", "win", &m_settings.showRunWindow, "Your active modifiers and ranks. Shown only inside the trial.");
         {
             const LabelColumn col({"Frame thickness", "Best pick colour", "Run window hotkey"});
             changed |= SliderFloatRow(col, "Frame thickness", "##thick", &m_settings.thickness, 1.0f, 12.0f, "%.0f");
@@ -149,8 +149,8 @@ public:
 
         BeginCard("##run");
         Heading(nullptr, "Run");
-        changed |= Check("Record my picks", "track", &m_settings.trackPicks, "The card you clicked last counts when the panel closes.\nOff: set the ranks yourself in the run window.");
-        changed |= Check("New run when I return to town or hideout", "town", &m_settings.resetInTown, "Undo in the run window brings the old run back.");
+        changed |= Check("Record my picks", "track", &m_settings.trackPicks, "A pick counts when the offer closes. If the plugin could not see which card you took,\nthe run window asks. Works with a controller too.\nOff: use the buttons in the run window.");
+        Hint("A new trial starts a new run. Leaving and coming back to the same one keeps it.");
         {
             const LabelColumn col({"Loot matters"});
             changed |= SliderFloatRow(col, "Loot matters", "##loot", &m_settings.lootWeight, 0.0f, 20.0f, "%.0f",
@@ -224,6 +224,10 @@ private:
     struct View {
         bool inGame = false, inTrial = false, inTown = false;
         int areaLevel = 0, nodes = 0, hits = 0;
+        uint64_t area = 0;               // changes with every loading screen
+        std::string instance;
+        int focus = -1;                  // card the game highlights
+        std::vector<Choice> names;       // modifiers named on screen while no offer is open
         Defences defences;
         std::string areaId;
         Offer offer;
@@ -232,7 +236,9 @@ private:
     Settings m_settings;
     RunLog m_run;
     PickTracker m_tracker;
-    bool m_keyDown = false, m_mouseDown = false, m_wantInput = false, m_wasInTown = false;
+    bool m_keyDown = false, m_mouseDown = false, m_wantInput = false, m_wasInTrial = false;
+    uint64_t m_area = 0, m_enteredAt = 0;
+    std::string m_logged;
     char m_filter[64] = {};
 
     std::mutex m_mutex;                      // guards m_view and m_heldForWorker
@@ -258,6 +264,7 @@ private:
     void Work() {
         SdkPort port(ctx());
         Detector detector;
+        FocusFinder focus;
         uint64_t area = ~0ull, nextScan = 0;
         View v;
         while (m_running) {
@@ -269,10 +276,14 @@ private:
                     area = counter;
                     detector.Forget();
                     v.offer = {};
+                    v.names.clear();
                     v.areaId = ctx()->Game.GetAreaId();
-                    const std::string id = Lower(v.areaId);
-                    v.inTrial = id.find("g3_10") != std::string::npos || id.find("ultimatum") != std::string::npos ||
-                                id.find("chaos") != std::string::npos;
+                    const PluginSDK::Snapshot s = ctx()->Game.GetSnapshot(PluginSDK::EntityType::Player);
+                    v.instance = s.CurrentAreaHash;
+                    v.areaLevel = s.CurrentAreaLevel;
+                    v.inTown = s.IsTown || s.IsHideout;
+                    v.inTrial = !v.inTown && IsTrialArea(v.areaId);
+                    v.area = counter;
                     nextScan = 0;
                 }
                 if (!v.offer.cards.empty() && !Detector::StillVisible(port, v.offer)) {
@@ -284,8 +295,9 @@ private:
                     const PluginSDK::Snapshot s = ctx()->Game.GetSnapshot(PluginSDK::EntityType::Player);
                     v.areaLevel = s.CurrentAreaLevel;
                     v.inTown = s.IsTown || s.IsHideout;
+                    if (v.instance.empty()) v.instance = s.CurrentAreaHash;
                     ReadDefences(s, v.defences);
-                    if (v.inTown && !v.inTrial) {
+                    if (v.inTown || IsTrialEntrance(v.areaId)) {
                         v.offer = {};
                     } else {
                         Ranks held;
@@ -295,12 +307,22 @@ private:
                         Offer seen = detector.Scan(port, held, v.inTrial, cx, cy);
                         // One unlucky read must not look like the panel closing: StillVisible decides that.
                         if (!seen.cards.empty() || v.offer.cards.empty()) v.offer = std::move(seen);
+                        if (v.offer.Known()) v.inTrial = true;      // whatever this area is called
+                        v.names = v.offer.cards.empty() ? detector.Names() : std::vector<Choice>{};
                         v.nodes = static_cast<int>(detector.NodeCount());
                         v.hits = static_cast<int>(detector.HitCount());
                     }
                     // The area id is a guess outside the campaign trial, so other areas are looked at too, rarely.
                     const uint64_t took = ::GetTickCount64() - now;
                     nextScan = now + took * 4 + (v.inTown ? 3000 : v.inTrial || !v.offer.cards.empty() ? 350 : 1500);
+                }
+                if (v.offer.Known()) {
+                    std::vector<FocusFinder::Look> looks;
+                    for (const OfferCard& c : v.offer.cards) looks.push_back(FocusFinder::LookOf(port, c.element));
+                    v.focus = focus.Update(looks);
+                } else {
+                    focus.Reset();
+                    v.focus = -1;
                 }
                 const uint64_t due = m_dumpAt;
                 if (due && now >= due) { WriteReport(port, v); m_dumpAt = 0; m_dumpDone = true; }
@@ -367,22 +389,41 @@ private:
     void FollowRun(const View& v, bool cursor, float cx, float cy) {
         bool changed = false;
         if (v.inGame) {
-            if (v.inTown && !m_wasInTown && m_settings.resetInTown && !v.inTrial && !m_run.state.Empty()) {
-                m_run.Reset();
+            if (v.inTrial && !m_wasInTrial) {
+                // Without the instance a run cannot be told from the last one: give the game a moment.
+                if (!m_enteredAt) m_enteredAt = ::GetTickCount64();
+                if (v.instance.empty() && ::GetTickCount64() - m_enteredAt < 3000) return;
+                m_enteredAt = 0;
                 m_tracker.Forget();
+                changed |= m_run.Enter(v.instance);
+                Log("entered " + v.areaId + " level " + std::to_string(v.areaLevel) + (m_run.state.Empty() ? ": new run" : ": same run"));
+            } else if (v.inTrial && v.area != m_area && !v.instance.empty() && m_run.state.instance != v.instance) {
+                m_run.state.instance = v.instance;      // straight from one part of the trial to the next
                 changed = true;
+                Log("moved on to " + v.areaId);
+            } else if (!v.inTrial && m_wasInTrial) {
+                m_tracker.Forget();
+                Log("left for " + v.areaId);
             }
-            m_wasInTown = v.inTown;
-            if (v.areaLevel > 0 && (v.inTrial || !v.offer.cards.empty()))
-                m_run.state.view.length = v.areaLevel < 60 ? 4 : v.areaLevel < 75 ? 7 : 10;
+            m_wasInTrial = v.inTrial;
+            m_area = v.area;
+            if (v.inTrial && v.areaLevel > 0) m_run.SetRounds(v.areaLevel, v.offer.Known());
         }
         const bool down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         if (m_settings.trackPicks) {
-            changed |= m_tracker.Update(static_cast<int64_t>(::GetTickCount64()), v.inGame,
+            const RunState before = m_run.state;
+            if (v.inTrial && v.offer.cards.empty()) changed |= m_run.Seen(v.names);
+            changed |= m_tracker.Update(static_cast<int64_t>(::GetTickCount64()), v.inGame && v.inTrial,
                                         v.offer.Known() ? v.offer.Choices() : std::vector<Choice>{}, m_run);
             if (down && !m_mouseDown && cursor && !m_wantInput)
                 for (size_t i = 0; i < v.offer.cards.size(); ++i)
-                    if (v.offer.cards[i].rect.Contains(cx, cy)) m_tracker.Click(static_cast<int>(i));
+                    if (v.offer.cards[i].rect.Contains(cx, cy)) { m_tracker.Click(static_cast<int>(i)); Log("clicked card " + std::to_string(i + 1)); }
+            if (v.focus >= 0) m_tracker.Focus(v.focus);
+            LogOffer(v);
+            const RunState& s = m_run.state;
+            if (s.view.picksMade != before.view.picksMade || s.lastPick != before.lastPick)
+                Log("picks " + std::to_string(s.view.picksMade) + " of " + std::to_string(s.view.length) + ", last: " +
+                    (s.lastOffer.empty() ? "taken back" : s.lastPick < 0 ? "not seen which" : kMods[s.lastOffer[s.lastPick].mod].key));
         } else {
             m_tracker.Forget();
         }
@@ -390,6 +431,27 @@ private:
         if (changed) SaveRun(DirectoryPath(), m_run.state);
         std::lock_guard<std::mutex> lk(m_mutex);
         m_heldForWorker = m_run.state.view.held;
+    }
+
+    // A short history of the run (no chat, no names) to find out what went wrong when a pick is missed.
+    void Log(const std::string& line) {
+        std::error_code ec;
+        const auto path = DirectoryPath() / "config" / "run_log.txt";
+        std::filesystem::create_directories(path.parent_path(), ec);
+        const bool big = std::filesystem::file_size(path, ec) > 200000 && !ec;
+        std::ofstream out(path, big ? std::ios::trunc : std::ios::app);
+        SYSTEMTIME t;
+        ::GetLocalTime(&t);
+        char when[32];
+        std::snprintf(when, sizeof(when), "%02d-%02d %02d:%02d:%02d  ", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        out << when << line << "\n";
+    }
+    void LogOffer(const View& v) {
+        if (!v.inTrial || !v.offer.Known()) { if (v.offer.cards.empty()) m_logged.clear(); return; }
+        std::string s = std::string("offer (") + v.offer.method + ", controller UI " + std::to_string(ctx()->Gamepad.GetState().ControllerUi) + "):";
+        for (const OfferCard& c : v.offer.cards) s += std::string(" ") + kMods[c.choice.mod].key + " " + std::to_string(c.choice.rank);
+        s += ", highlighted " + std::to_string(v.focus + 1);
+        if (s != m_logged) Log(m_logged = s);
     }
 
     // ---- drawing ------------------------------------------------------------------------------
@@ -441,8 +503,7 @@ private:
     }
 
     void DrawRunWindow(const View& view, const Advice& advice, bool known, bool cursor, float cx, float cy) {
-        const bool relevant = view.inTrial || !view.offer.cards.empty() || !m_run.state.Empty();
-        if (!m_settings.showRunWindow || !relevant) { WantInput(false); return; }
+        if (!m_settings.showRunWindow || !view.inGame || !view.inTrial) { WantInput(false); return; }
         bool wantInput = false, changed = false;
         PluginSDK::InfoWindowOptions o;
         o.id = "run";
@@ -474,6 +535,19 @@ private:
                         ImGui::PopID();
                     }
                 }
+                if (!known && m_settings.trackPicks && m_run.CanRepick()) {
+                    const std::vector<Choice> last = m_run.state.lastOffer;
+                    ImGui::Separator();
+                    if (m_run.state.Unknown()) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Which one did you take?");
+                    else ImGui::TextDisabled("Last pick (click to correct)");
+                    for (int i = 0; i < static_cast<int>(last.size()); ++i) {
+                        ImGui::PushID(i);
+                        const bool wager = kMods[last[i].mod].wager != Wager::None;
+                        const std::string name = std::string(kMods[last[i].mod].name) + (wager || kMods[last[i].mod].ranks == 1 ? "" : std::string(" ") + Roman(last[i].rank));
+                        if (ImGui::RadioButton(name.c_str(), i == m_run.state.lastPick)) changed |= m_run.Repick(i);
+                        ImGui::PopID();
+                    }
+                }
                 ImGui::Separator();
                 bool any = false;
                 const Build build = EffectiveBuild(view);
@@ -493,13 +567,7 @@ private:
                     ImGui::PopID();
                 }
                 if (!any) ImGui::TextDisabled("No modifiers yet");
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-                if (ImGui::BeginCombo("##add", "Add a modifier", ImGuiComboFlags_HeightLarge)) {
-                    for (int i = 0; i < kModCount; ++i)
-                        if (run.held[i] == 0 && ImGui::Selectable(kMods[i].name)) { m_run.SetRank(i, 1); changed = true; }
-                    ImGui::EndCombo();
-                }
-                if (ImGui::IsPopupOpen("##add") || ImGui::IsAnyItemActive()) wantInput = wantInput || !window.Detached();
+                if (ImGui::IsAnyItemActive()) wantInput = wantInput || !window.Detached();
                 ImGui::BeginDisabled(!m_run.CanUndo());
                 if (ImGui::Button("Undo")) { m_run.Undo(); m_tracker.Forget(); changed = true; }
                 ImGui::EndDisabled();
@@ -521,6 +589,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 POEFIXER_PLUGIN_INFO(
     "ChaosTrialHelper",
     "Chaos Trial Helper",
-    "0.2.0",
+    "0.3.0",
     "Community plugin",
     "Marks the safest modifier in the Trial of Chaos offer, counting the ranks you already have, your build and bad combinations.")

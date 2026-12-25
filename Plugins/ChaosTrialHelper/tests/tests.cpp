@@ -86,7 +86,49 @@ int main() {
     t.Update(5800, true, {}, log); CHECK(log.state.view.held[res] == 1 && log.state.view.held[glob] == 0);
     t.Update(6000, true, o2, log); t.Click(0); t.Update(7000, true, {}, log); t.Update(8000, true, {}, log); CHECK(log.state.view.held[res] == 2);
     t.Update(9000, true, {{res, 5}, {pris, 1}, {doom, 1}}, log); CHECK(log.state.view.held[res] == 4);                   // caught up from the card
-    t.Update(9500, true, {}, log); t.Update(10500, true, {}, log); CHECK(log.state.view.picksMade == 2);                 // nothing clicked
+    t.Update(9500, true, {}, log); CHECK(t.Update(10500, true, {}, log));                                                // closed, no click seen: counted, asked which
+    CHECK(log.state.view.picksMade == 3 && log.state.Unknown() && log.state.view.held[res] == 4);
+    CHECK(log.Repick(1) && log.state.view.held[pris] == 1 && log.state.view.picksMade == 3 && !log.state.Unknown());
+    CHECK(log.Repick(0) && log.state.view.held[pris] == 0 && log.state.view.held[res] == 5 && log.state.view.picksMade == 3);  // corrected, still one entry
+    CHECK(log.Undo() && log.state.view.picksMade == 2 && log.state.view.held[res] == 4);
+    {   // the next offer or the game's own list tells which one it was
+        RunLog r; r.Pick(o1, -1); CHECK(r.state.Unknown());
+        CHECK(r.Sync({{shade, 2}, {pris, 1}, {doom, 1}}) && r.state.view.held[shade] == 1 && r.state.view.picksMade == 1);
+        RunLog q; q.Pick(o1, -1); CHECK(!q.Seen({{doom, 1}}) && !q.Seen({{res, 1}, {glob, 1}}) && q.state.Unknown());
+        CHECK(q.Seen({{glob, 1}, {doom, 1}}) && q.state.view.held[glob] == 1 && q.state.view.picksMade == 1 && !q.Seen({{res, 1}}));
+        RunLog u; u.Pick(o1, 0); u.Pick({{res, 2}, {shade, 1}, {glob, 1}}, 0); int kinds = 0; for (int x : u.state.view.held) kinds += x > 0;
+        CHECK(kinds == 1 && u.state.view.held[res] == 2 && u.state.view.picksMade == 2);                                  // an upgrade is the same entry
+        // controller: no click at all, only the highlight
+        RunLog c; PickTracker p; p.Update(0, true, o1, c); p.Focus(0); p.Focus(2); p.Update(100, true, {}, c); p.Update(900, true, {}, c);
+        CHECK(c.state.view.held[glob] == 1 && c.state.view.picksMade == 1);
+        p.Update(2000, true, o2, c); p.Click(1); p.Focus(0); p.Update(2100, true, {}, c); p.Update(2900, true, {}, c); CHECK(c.state.view.held[pris] == 1); // a click wins
+        p.Update(3000, true, o1, c); p.Forget(); p.Update(3100, true, {}, c); p.Update(9000, true, {}, c); CHECK(c.state.view.picksMade == 2);  // walked out with the offer open
+    }
+    {   // rounds: 10, continue to 20, continue to 30
+        RunLog r; r.Enter("A"); r.SetRounds(80, true); CHECK(r.state.view.length == 10);
+        for (int i = 1; i <= 30; ++i) {
+            r.SetRounds(80, true); CHECK(r.state.view.length == (i <= 10 ? 10 : i <= 20 ? 20 : 30));
+            r.Pick({{i % 2 ? res : pris, 1}, {doom, 1}, {glob, 1}}, 0); r.SetRounds(80, false); CHECK(r.state.view.picksMade == i && r.state.view.length == (i <= 10 ? 10 : i <= 20 ? 20 : 30));
+        }
+        r.SetRounds(80, true); CHECK(r.state.view.length == 30 && BaseRounds(45) == 4 && BaseRounds(70) == 7);
+        // same instance goes on, another one is a new run
+        CHECK(!r.Enter("A") && r.state.view.picksMade == 30); CHECK(r.Enter("B") && r.state.Empty() && r.state.instance == "B");
+        r.SetRounds(80, false); CHECK(r.state.view.length == 10);
+        CHECK(r.Undo() && r.state.view.picksMade == 30 && r.state.instance == "B"); r.Reset(); CHECK(r.state.Empty() && r.state.instance == "B");
+        RunView ten; ten.length = 10; RunView thirty; thirty.length = 30; const Choice wd{M("Wager_of_Danger"), 1};
+        CHECK(Score(wd, thirty, b, bias).cost == 3 * Score(wd, ten, b, bias).cost && Score(wd, ten, b, bias).cost == 105);
+    }
+    CHECK(IsTrialArea("G3_10") && !IsTrialArea("G3_10_Airlock") && !IsTrialArea("G3_town") && IsTrialEntrance("G3_10_Airlock") && !IsTrialEntrance("G3_10"));
+    {   // the highlighted card
+        FakeUi ui; const auto root = ui.Add(0, {0, 0, 1920, 1080}); std::vector<uintptr_t> cards, glow;
+        for (int i = 0; i < 3; ++i) { cards.push_back(ui.Add(root, Card(i))); ui.Add(cards[i], Card(i)); glow.push_back(ui.Add(cards[i], Card(i), "", i == 0)); }
+        FocusFinder f; auto look = [&] { std::vector<FocusFinder::Look> l; for (auto c : cards) l.push_back(FocusFinder::LookOf(ui, c)); f.Update(l); return f.Update(l); };
+        CHECK(look() == -1);                                                              // nothing moved yet: could be how it always looks
+        auto move = [&](int to) { for (int i = 0; i < 3; ++i) ui.els[glow[i]].n.visible = i == to; return look(); };
+        CHECK(move(1) == 1 && move(2) == 2 && move(0) == 0 && move(-1) == 0);             // focus went to the confirm button: last one stays
+        f.Reset(); move(-1); ui.els[cards[2]].n.flags = 8; CHECK(look() == 2);            // only a flag differs
+        ui.Add(cards[1], Card(1)); f.Reset(); CHECK(look() == -1 && look() == -1);        // a card that is simply built differently
+    }
     log.Pick({{M("Wager_of_the_Present"), 1}}, 0); CHECK(log.state.view.held[res] == 5);
     // detection: text
     for (int variant = 0; variant < 2; ++variant) {

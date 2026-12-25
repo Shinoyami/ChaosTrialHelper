@@ -10,7 +10,6 @@ struct Settings {
     bool showScores = true;
     bool showRunWindow = true;
     bool trackPicks = true;
-    bool resetInTown = true;
     int  toggleVk = 0;
     float thickness = 4.0f;
     float lootWeight = 6.0f;
