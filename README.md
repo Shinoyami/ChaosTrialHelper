@@ -4,11 +4,16 @@ A POE2Fixer plugin (SDK v6, POE2Fixer 366+) for the Trial of Chaos. When three m
 offered it frames the one that keeps the run easiest and says why. It only reads and draws; it
 never clicks or presses anything.
 
-## Install
+## Install and update
 
-Download `ChaosTrialHelper.zip` from the repository's Releases page, extract it into the POE2Fixer folder (it creates
-`Plugins/ChaosTrialHelper`) and
-enable it in the Plugins tab. Set **Your build** in its settings.
+1. In POEFixer open **Plugins > Plugin Manager > Add from GitHub**.
+2. Paste `https://github.com/Shinoyami/ChaosTrialHelper`.
+3. Enable **Chaos Trial Helper** and set **Your build** in its settings.
+
+New versions then show up in the Plugin Manager. To install by hand, close POEFixer and extract `ChaosTrialHelper.zip` from
+[Releases](https://github.com/Shinoyami/ChaosTrialHelper/releases/latest) into the POEFixer folder.
+
+Third-party tools can break the game's terms of use. Use at your own risk.
 
 ## How a card is scored (lower is safer)
 
