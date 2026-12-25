@@ -151,15 +151,23 @@ public:
         return {};
     }
 
-    // Cheap check between scans: the cards and everything above them are still visible.
-    static bool StillVisible(UiPort& ui, const Offer& o) {
-        for (const OfferCard& c : o.cards) {
+    // Every frame: where the cards are now. False when any of them is gone, hidden or off the screen.
+    static bool Follow(UiPort& ui, Offer& o, float screenW, float screenH) {
+        std::vector<uintptr_t> checked;          // the cards share most of their parents
+        for (OfferCard& c : o.cards) {
             uintptr_t el = c.element;
             for (int depth = 0; el && depth < kMaxDepth + 4; ++depth) {
+                if (std::find(checked.begin(), checked.end(), el) != checked.end()) break;
                 const UiNode n = ui.Read(el);
                 if (!n.valid || !n.visible) return false;
+                checked.push_back(el);
                 el = n.parent;
             }
+            Rect r;
+            if (!ui.ScreenRect(c.element, r) || r.w < 8.0f || r.h < 8.0f) return false;
+            const float x = r.x + r.w / 2, y = r.y + r.h / 2;
+            if (x < 0 || y < 0 || (screenW > 0 && x > screenW) || (screenH > 0 && y > screenH)) return false;
+            c.rect = r;
         }
         return !o.cards.empty();
     }

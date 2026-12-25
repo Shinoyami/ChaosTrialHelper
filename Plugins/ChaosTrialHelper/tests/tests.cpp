@@ -118,6 +118,15 @@ int main() {
         RunView ten; ten.length = 10; RunView thirty; thirty.length = 30; const Choice wd{M("Wager_of_Danger"), 1};
         CHECK(Score(wd, thirty, b, bias).cost == 3 * Score(wd, ten, b, bias).cost && Score(wd, ten, b, bias).cost == 105);
     }
+    {   // cards the game leaves on screen after the choice
+        OfferGate g; CHECK(!g.Open({}, true, 0, 0) && g.Open(o1, true, 100, 100) && g.Open(o1, true, 130, 130));
+        CHECK(!g.Open(o1, true, 170, 100) && !g.Open(o1, true, 100, 100));                                                // over, also when walking back past it
+        CHECK(g.Open(o2, true, 100, 100) && !g.Open(o2, true, 100, 161) && !g.Open({}, true, 0, 0) && g.Open(o2, true, 100, 161));
+        CHECK(g.Open(o1, false, 0, 0) && g.Open(o1, true, 500, 500) && g.Open(o1, true, 510, 500));                       // position known late
+        RunLog r; PickTracker p; OfferGate w; auto frame = [&](int64_t t, float x) { p.Update(t, true, w.Open(o1, true, x, 0) ? o1 : std::vector<Choice>{}, r); };
+        frame(0, 0); p.Click(1); CHECK(p.Clicked()); frame(5000, 10); CHECK(r.state.view.picksMade == 0); frame(6000, 80); frame(7000, 90);
+        CHECK(r.state.view.picksMade == 1 && r.state.view.held[shade] == 1 && !p.Clicked()); frame(9000, 0); frame(12000, 0); CHECK(r.state.view.picksMade == 1);
+    }
     CHECK(IsTrialArea("G3_10") && !IsTrialArea("G3_10_Airlock") && !IsTrialArea("G3_town") && IsTrialEntrance("G3_10_Airlock") && !IsTrialEntrance("G3_10"));
     {   // the highlighted card
         FakeUi ui; const auto root = ui.Add(0, {0, 0, 1920, 1080}); std::vector<uintptr_t> cards, glow;
@@ -141,7 +150,10 @@ int main() {
         Ranks held{}; held[M("Drought")] = held[M("Blood_Mist")] = held[M("Toxic_Monsters")] = 1;
         Detector d; Offer o = d.Scan(ui, held, true, -1, -1);
         CHECK(o.Known() && o.cards.size() == 3); if (o.Known()) { CHECK(o.cards[0].choice.mod == shade && o.cards[0].choice.rank == 2 && o.cards[2].choice.mod == doom); CHECK(o.cards[0].element == cards[0]); }
-        CHECK(Detector::StillVisible(ui, o)); ui.els[panel].n.visible = false; CHECK(!Detector::StillVisible(ui, o));
+        ui.els[cards[1]].r.x += 7; ui.els[cards[1]].r.y -= 3; CHECK(Detector::Follow(ui, o, 1920, 1080) && o.cards[1].rect.x == Card(1).x + 7 && o.cards[1].rect.y == Card(1).y - 3);
+        ui.els[cards[2]].r.x = 5000; CHECK(!Detector::Follow(ui, o, 1920, 1080)); ui.els[cards[2]].r = Card(2); CHECK(Detector::Follow(ui, o, 1920, 1080));
+        ui.els[cards[0]].n.visible = false; CHECK(!Detector::Follow(ui, o, 1920, 1080)); ui.els[cards[0]].n.visible = true;
+        ui.els[panel].n.visible = false; CHECK(!Detector::Follow(ui, o, 1920, 1080));
         CHECK(d.Scan(ui, held, true, -1, -1).cards.empty());      // only the bar of held modifiers is left
     }
     // detection: data rows (packed after a bool), and hover

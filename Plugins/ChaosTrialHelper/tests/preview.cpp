@@ -7,7 +7,7 @@
 struct El { uintptr_t parent; float x, y, w, h; std::string text; bool vis = true; };
 static std::map<uintptr_t, El> E;
 static uintptr_t A(uintptr_t p, float x, float y, float w, float h, const char* t = "") { uintptr_t a = 0x20000000000ull + (E.size() + 1) * 0x1000; E[a] = {p, x, y, w, h, t}; return a; }
-static uintptr_t g_root; static int g_life = 2400; static uint64_t g_area = 1; static bool g_town = false; static const char* g_id = "G3_10_Airlock"; static char g_hashA[16] = "hashA";
+static uintptr_t g_root; static int g_life = 2400; static uint64_t g_area = 1; static bool g_town = false; static const char* g_id = "G3_10_Airlock"; static float g_x = 100; static char g_hashA[16] = "hashA";
 static size_t Copy(const std::string& s, char* b, size_t n) { if (b && n) { strncpy_s(b, n, s.c_str(), _TRUNCATE); } return s.size() + 1; }
 static const int W = 1600, H = 900;
 static std::vector<unsigned char> px(W* H * 3);
@@ -36,7 +36,8 @@ int main(int argc, char** argv) {
     h.memory.read_string = [](uintptr_t a, char* o, size_t n) { return Copy((const char*)a, o, n); };
     h.game.is_attached = h.game.is_in_game = [] { return 1; }; h.game.is_foreground = [] { return 0; };
     h.game.get_snapshot = [](SnapshotAbi* s) { *s = {}; s->current_area_level = !strcmp(g_id, "G3_10") ? 78 : 45; s->area_change_counter = g_area; s->is_town = g_town; s->area_hash_addr = (uintptr_t)g_hashA; s->vitals.max_hp = g_life; s->vitals.max_es = 100; s->vitals.is_valid = 1; };
-    h.entities.get_player = [](EntityInfoAbi* e, ComponentAddressesAbi* c) { *e = {}; *c = {}; c->stats = 1; };
+    h.entities.get_player = [](EntityInfoAbi* e, ComponentAddressesAbi* c) { *e = {}; *c = {}; c->stats = 1; e->is_valid = 1; e->grid_x = g_x; };
+    h.game.get_screen_size = [](float* a, float* b) { *a = W; *b = H; };
     h.components.enumerate_stats = [](uintptr_t, PsdkStatVisitorFn cb, void* ud) { cb(236, 1200, {}, ud); cb(277, 14800, {}, ud); };
     h.get_area_id = [](char* o, int32_t n) { return (int32_t)Copy(g_town ? "G_town" : g_id, o, n) - 1; };
     h.ui.get_game_ui_root = [] { return g_root; };
@@ -62,6 +63,16 @@ int main(int argc, char** argv) {
     E[panel].vis = false; frames(45, false, "asks.ppm");                                       // no click seen
     offer("Resistant Monsters II", "Stalking Shade", "Prismatic Monsters"); frames(35, false, "resolved.ppm");   // tells which it was
     E[glow[1]].vis = true; frames(10, false, nullptr); E[panel].vis = false; E[glow[1]].vis = false; frames(45, false, "highlight.ppm");   // controller-like choice
+    // leftmost x of anything the overlay draws in the foreground, -1: nothing
+    auto overlayX = [] { float x = 1e9f; for (auto* dl : ImGui::GetDrawData()->CmdLists) if (dl == ImGui::GetForegroundDrawList()) for (auto& v : dl->VtxBuffer) x = min(x, v.pos.x); return x > 1e8f ? -1.f : x; };
+    auto shift = [&](float d) { for (auto& [k, e] : E) if (k != g_root && k != panel) e.x += d; };
+    offer("Drought", "Monster Speed", "Heart Tethers"); frames(35, false, nullptr); const float x0 = overlayX(); expect(x0 > 0, "overlay on an open offer");
+    int late = 0; for (int i = 0; i < 20; ++i) { shift(3); frames(1, false, nullptr); late += fabsf(overlayX() - x0 - 3 * (i + 1)) > .5f; } expect(late == 0, "overlay is on the cards in every frame while they move");
+    E[panel].vis = false; frames(1, false, nullptr); expect(overlayX() < 0, "overlay gone in the first frame after closing"); frames(40, false, nullptr);
+    offer("Drought II", "Lessened Reach", "Volatile Fiends"); frames(35, false, nullptr); expect(overlayX() > 0, "overlay on the next offer");
+    for (auto l : label) E[l].text = ""; frames(40, false, nullptr); expect(overlayX() < 0, "overlay gone when only empty cards are left"); frames(30, false, nullptr);
+    offer("Pyramid Beams", "Toxic Monsters", "Time Paradox"); frames(35, false, nullptr); g_x += 80; frames(5, false, nullptr); expect(overlayX() < 0, "overlay gone after walking off, cards still in the UI");
+    frames(40, false, "left_behind.ppm"); E[panel].vis = false; frames(5, false, nullptr);
     g_id = "G3_10_Airlock"; ++g_area; frames(20, false, nullptr); expect(!shown(), "no window after leaving");
     g_id = "G3_10"; ++g_area; frames(20, false, "back.ppm"); expect(shown(), "window after coming back");
     strcpy_s(g_hashA, "hashB"); g_id = "G3_10_Airlock"; ++g_area; frames(15, false, nullptr); g_id = "G3_10"; ++g_area; frames(20, false, "newrun.ppm");

@@ -90,7 +90,14 @@ public:
 
     void DrawUI() override {
         if (!BindImGui()) return;
-        const View view = [&] { std::lock_guard<std::mutex> lk(m_mutex); return m_view; }();
+        View view = [&] { std::lock_guard<std::mutex> lk(m_mutex); return m_view; }();
+        // The worker finds the offer; its place on screen is read fresh for every frame.
+        if (!view.offer.cards.empty()) {
+            SdkPort port(ctx());
+            float w = 0, h = 0;
+            ScreenSize(w, h);
+            if (!Detector::Follow(port, view.offer, w, h)) view.offer = {};
+        }
         const bool front = ctx()->Game.IsForeground();
 
         const bool key = front && m_settings.toggleVk && (::GetAsyncKeyState(m_settings.toggleVk) & 0x8000);
@@ -104,7 +111,7 @@ public:
         Advice advice;
         const bool known = view.offer.Known();
         if (known) advice = Advise(view.offer.Choices(), m_run.state.view, EffectiveBuild(view), m_settings.weights, m_settings.lootWeight);
-        if (view.inGame && view.inTrial && m_settings.showHighlight) DrawOffer(view.offer, advice, known);
+        if (view.inGame && view.inTrial && m_settings.showHighlight && !(m_settings.trackPicks && m_tracker.Clicked())) DrawOffer(view.offer, advice, known);
         DrawRunWindow(view, advice, known, cursor, cx, cy);
     }
 
@@ -254,6 +261,7 @@ private:
         ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx()->ImGuiContext));
         return true;
     }
+    void ScreenSize(float& w, float& h) const { const auto s = ctx()->Game.GetScreenSize(); w = s.Width; h = s.Height; }
     void WantInput(bool want) {
         if (want == m_wantInput) return;
         m_wantInput = want;
@@ -265,6 +273,9 @@ private:
         SdkPort port(ctx());
         Detector detector;
         FocusFinder focus;
+        OfferGate gate;
+        Offer found;                     // what the UI shows; v.offer only while it is really open
+        int misses = 0;
         uint64_t area = ~0ull, nextScan = 0;
         View v;
         while (m_running) {
@@ -275,7 +286,7 @@ private:
                 if (counter != area) {
                     area = counter;
                     detector.Forget();
-                    v.offer = {};
+                    found = {};
                     v.names.clear();
                     v.areaId = ctx()->Game.GetAreaId();
                     const PluginSDK::Snapshot s = ctx()->Game.GetSnapshot(PluginSDK::EntityType::Player);
@@ -286,8 +297,10 @@ private:
                     v.area = counter;
                     nextScan = 0;
                 }
-                if (!v.offer.cards.empty() && !Detector::StillVisible(port, v.offer)) {
-                    v.offer = {};
+                float w = 0, h = 0;
+                ScreenSize(w, h);
+                if (!found.cards.empty() && !Detector::Follow(port, found, w, h)) {
+                    found = {};
                     detector.Forget();
                     nextScan = 0;
                 }
@@ -298,24 +311,31 @@ private:
                     if (v.instance.empty()) v.instance = s.CurrentAreaHash;
                     ReadDefences(s, v.defences);
                     if (v.inTown || IsTrialEntrance(v.areaId)) {
-                        v.offer = {};
+                        found = {};
                     } else {
                         Ranks held;
                         { std::lock_guard<std::mutex> lk(m_mutex); held = m_heldForWorker; }
                         float cx = -1, cy = -1;
                         GameCursor(ctx()->Game.GetGameWindow(), cx, cy);
                         Offer seen = detector.Scan(port, held, v.inTrial, cx, cy);
-                        // One unlucky read must not look like the panel closing: StillVisible decides that.
-                        if (!seen.cards.empty() || v.offer.cards.empty()) v.offer = std::move(seen);
-                        if (v.offer.Known()) v.inTrial = true;      // whatever this area is called
-                        v.names = v.offer.cards.empty() ? detector.Names() : std::vector<Choice>{};
+                        if (!seen.cards.empty() && !Detector::Follow(port, seen, w, h)) seen = {};
+                        // One unlucky read must not look like the panel closing; three in a row do.
+                        misses = seen.cards.empty() ? misses + 1 : 0;
+                        if (!seen.cards.empty() || misses >= 3) found = std::move(seen);
+                        if (found.Known()) v.inTrial = true;      // whatever this area is called
+                        v.names = found.cards.empty() ? detector.Names() : std::vector<Choice>{};
                         v.nodes = static_cast<int>(detector.NodeCount());
                         v.hits = static_cast<int>(detector.HitCount());
                     }
                     // The area id is a guess outside the campaign trial, so other areas are looked at too, rarely.
                     const uint64_t took = ::GetTickCount64() - now;
-                    nextScan = now + took * 4 + (v.inTown ? 3000 : v.inTrial || !v.offer.cards.empty() ? 350 : 1500);
+                    const bool doubt = misses > 0 && !found.cards.empty();
+                    nextScan = now + (doubt ? took + 100 : took * 4 + (v.inTown ? 3000 : v.inTrial ? 350 : 1500));
                 }
+                const auto player = found.Known() ? ctx()->Entities.GetPlayer() : PluginSDK::Entity{};
+                const bool open = !found.Known() ? (gate.Open({}, false, 0, 0), true)
+                                                 : gate.Open(found.Choices(), player.IsValid && player.GridPositionX > 0, player.GridPositionX, player.GridPositionY);
+                v.offer = open ? found : Offer{};
                 if (v.offer.Known()) {
                     std::vector<FocusFinder::Look> looks;
                     for (const OfferCard& c : v.offer.cards) looks.push_back(FocusFinder::LookOf(port, c.element));
@@ -589,6 +609,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 POEFIXER_PLUGIN_INFO(
     "ChaosTrialHelper",
     "Chaos Trial Helper",
-    "0.3.0",
+    "0.3.1",
     "Community plugin",
     "Marks the safest modifier in the Trial of Chaos offer, counting the ranks you already have, your build and bad combinations.")
